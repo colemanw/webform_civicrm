@@ -350,7 +350,15 @@ var wfCivi = (function (D, $, drupalSettings, once) {
     else {
       $el.append('<option value="-">'+Drupal.t('- N/A -')+'</option>');
     }
-    $el.removeAttr('disabled').trigger('change', 'webform_civicrm:chainselect');
+    $el.removeAttr('disabled');
+    // Chosen keeps its own copy of the options and only rebuilds it on
+    // chosen:updated. A native event reaches the jQuery Chosen plugin as well
+    // as the jQuery-free Chosen of the Chosen module 5.x (noli42/chosen),
+    // which listens with addEventListener.
+    $el.each(function() {
+      this.dispatchEvent(new Event('chosen:updated'));
+    });
+    $el.trigger('change', 'webform_civicrm:chainselect');
   }
 
   function sharedAddress(item, action, speed) {
