@@ -815,8 +815,15 @@ abstract class WebformCivicrmBase {
       $config = \CRM_Core_Config::singleton();
       // Get the custom file upload directory and ensure it ends with a single slash.
       $copyTo = \CRM_Utils_File::addTrailingSlash($config->customFileUploadDir, '/');
-      if(!isset($filename)) {
+      if (!isset($filename) || trim($filename) === '') {
         $filename = basename($file->getFileUri());
+      }
+      else {
+        // Add the uploaded file's extension to the pattern name, as Webform does.
+        $extension = pathinfo($file->getFileUri(), PATHINFO_EXTENSION);
+        if ($extension !== '' && strcasecmp(pathinfo($filename, PATHINFO_EXTENSION), $extension) !== 0) {
+          $filename .= '.' . $extension;
+        }
       }
       $copyTo .= \CRM_Utils_File::makeFileName($filename, TRUE);
       $path = \Drupal::service('file_system')->copy($file->getFileUri(), $copyTo);
