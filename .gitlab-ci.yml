@@ -1,0 +1,275 @@
+#   - scheduled runs. Schedules can't be defined in this file: create one under
+#     Build > Pipeline schedules with cron "13 12 * * 1,4" (Mon/Thu 12:13 UTC)
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # Stop duplicate runs for pushes to open MRs
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
+stages:
+  - test
+
+variables:
+  CORE_PR_URL:
+    value: ""
+    description: "(optional) Core PR URL"
+  DRUPAL8_PR_URL:
+    value: ""
+    description: "(optional) Drupal 8 PR URL"
+
+phpunit:
+  stage: test
+  # TODO: verify this is true
+  # Bookworm rather than the default (trixie) image: trixie's MariaDB client
+  # insists on verifying MySQL 8's self-signed TLS certificate, which breaks
+  # `drush site-install` (it shells out to the mysql client).
+  image: php:${PHP}-cli-bookworm
+  # drupal.org's runners stop every job at 30 minutes, whatever `timeout:` says,
+  # and the whole suite takes longer than that. So each matrix row is split into
+  # SHARD_TOTAL jobs, each running a share of the test classes (see `script:`).
+  # GitLab creates one job per combination of values, i.e. rows x shards.
+  parallel:
+    matrix:
+      - PHP: "8.4"
+        DRUPAL: "10.6.*"
+        CIVICRM: "6.20.x"
+        SHARD: &shards ["1", "2", "3", "4", "5"]
+      - PHP: "8.4"
+        DRUPAL: "11.4.*"
+        CIVICRM: "6.20.*"
+        SHARD: *shards
+      - PHP: "8.4"
+        DRUPAL: "11.x-dev"
+        CIVICRM: "6.21.x-dev"
+        SHARD: *shards
+  services:
+    - name: mysql:8.0
+      alias: mysql
+  variables:
+    # Must equal the number of values in the matrix SHARD lists above.
+    SHARD_TOTAL: "5"
+    MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+    MYSQL_DATABASE: "db"
+    COMPOSER_MEMORY_LIMIT: "-1"
+    COMPOSER_ALLOW_SUPERUSER: "1"
+    SYMFONY_DEPRECATIONS_HELPER: "disabled"
+    SIMPLETEST_DB: "mysql://root:@mysql/db"
+    SIMPLETEST_BASE_URL: "http://127.0.0.1:8080"
+    MINK_DRIVER_ARGS_WEBDRIVER: '["chrome", {"browserName":"chrome","goog:chromeOptions":{"args":["--disable-gpu", "--disable-dev-shm-usage", "--disable-background-networking", "--no-sandbox", "--headless"]}}, "http://127.0.0.1:9515"]'
+    BROWSERTEST_OUTPUT_FILE: "true"
+    BROWSERTEST_OUTPUT_VERBOSE: "false"
+    BROWSERTEST_OUTPUT_DIRECTORY: "$CI_PROJECT_DIR/browser-output"
+    DEV_EXTENSION_URL: "http://127.0.0.1:8080/sites/default/files/civicrm/ext"
+  cache:
+    key: "phpunit-${PHP}-${DRUPAL}-composer"
+    paths:
+      - .composer-cache/
+  before_script:
+    # System packages (sendmail included), PHP extensions and composer.
+    - |
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git unzip curl default-mysql-client sendmail \
+        libpng-dev libxml2-dev libzip-dev libicu-dev libjpeg-dev libwebp-dev libfreetype6-dev libglib2.0-0 libnss3-dev
+    - |
+      docker-php-ext-configure gd --with-jpeg --with-webp --with-freetype
+      docker-php-ext-install pdo pdo_mysql bcmath soap intl gd exif zip mysqli
+      # setup-php on GitHub sets these by default.
+      printf 'memory_limit=-1\ndate.timezone=UTC\n' > /usr/local/etc/php/conf.d/zz-ci.ini
+    - curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+    - composer config --global cache-files-dir "$CI_PROJECT_DIR/.composer-cache"
+
+    # Setup Drupal.
+    # Notes
+    # - Must enable patching for civicrm/civicrm-core
+    # - CiviCRM requires `compile-mode: all`
+    - |
+      composer create-project drupal/recommended-project:"$DRUPAL" ~/drupal --no-interaction --no-install
+      cd ~/drupal
+      composer config extra.enable-patching true
+      composer config extra.compile-mode all
+      composer config minimum-stability dev
+      composer config prefer-stable true
+      composer config preferred-install auto
+      composer config --json audit.ignore '{"PKSA-r15m-kszr-8n8q":"manually patched","PKSA-dxd5-wy68-pq29":"manually patched","PKSA-96jv-mtjg-g2v8":"manually patched","PKSA-zb3c-6qhx-m249":"manually patched"}'
+      composer config allow-plugins.civicrm/composer-compile-plugin true
+      composer config allow-plugins.civicrm/composer-downloads-plugin true
+      composer config allow-plugins.civicrm/civicrm-asset-plugin true
+      composer config allow-plugins.cweagans/composer-patches true
+      composer config allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
+      # Note in composer v2 the order is more important. We want the path one to have higher priority.
+      composer config repositories.0 composer https://packages.drupal.org/8
+      composer config repositories.1 path "$CI_PROJECT_DIR"
+
+      # Require everything up front and resolve once. Each `composer require`
+      # re-solves the whole dependency graph, and every shard pays for that.
+      if [ "$CIVICRM" != "6.19.3.1" ]; then
+        CIVI_PKGS="civicrm/civicrm-core:$CIVICRM civicrm/civicrm-packages:$CIVICRM civicrm/civicrm-drupal-8:$CIVICRM"
+      else
+        CIVI_PKGS="civicrm/civicrm-core:6.19.3.1 civicrm/civicrm-packages:6.19.3 civicrm/civicrm-drupal-8:6.19.3"
+      fi
+      DRUSH_PKGS="drush/drush"
+      if [ "$DRUPAL" = "10.6.*" ]; then
+        DRUSH_PKGS="drush/drush consolidation/robo:^4.0"
+      fi
+      # - webform 6.x-dev deals with newer chromedriver issues.
+      # - webform_civicrm comes from the composer `path` repo (this checkout) set up above, not the real one.
+      #   TODO this was because it was running on github - do we want this?
+      #   ALSO do we even need to install drupal above - there's probably a helper since this is on drupal's infra
+      composer require --no-update \
+        "drupal/core-dev:$DRUPAL" \
+        civicrm/civicrm-asset-plugin:'~1.1' $CIVI_PKGS \
+        'drupal/webform:6.x-dev' \
+        drupal/webform_civicrm:@dev \
+        'drupal/token:^1.11' \
+        semperit/minkcivicrmhelpers \
+        $DRUSH_PKGS
+      # There's no lock file yet, so this resolves and installs everything in one go.
+      composer update --no-interaction
+
+    # Suppress links to screenshots.
+    # There's so many! They can be useful locally if running one test, but they
+    # aren't useful here and cause massive scrolling. This is done differently
+    # in drupal 11. See BROWSERTEST_OUTPUT_VERBOSE above.
+    - |
+      cd ~/drupal
+      DRUPAL11=$(grep "const VERSION" web/core/lib/Drupal.php | cut -f 2 -d "'" | php -r 'echo (int) version_compare(stream_get_contents(STDIN), "11", ">=");')
+      if [ "$DRUPAL11" != "1" ]; then
+        curl -L -O https://raw.githubusercontent.com/colemanw/webform_civicrm/def72b3dce1ea4bc7dd2cdd28a72844885727789/DrupalHtmlOutputTrait.diff
+        git apply DrupalHtmlOutputTrait.diff
+      fi
+
+    # Set identity. Needed for `git am` but otherwise irrelevant.
+    - |
+      git config --global user.email "webform.civicrm@example.org"
+      git config --global user.name "Webform CiviCRM"
+
+    # Optionally apply Core PR / Drupal 8 PR (set on the "Run pipeline" form).
+    - |
+      if [ -n "$CORE_PR_URL" ]; then
+        cd ~/drupal/vendor/civicrm/civicrm-core
+        curl -L -o prpatch.patch "${CORE_PR_URL}.patch"
+        git am prpatch.patch
+      fi
+    - |
+      if [ -n "$DRUPAL8_PR_URL" ]; then
+        cd ~/drupal/web/modules/contrib/civicrm
+        curl -L -o prpatch.patch "${DRUPAL8_PR_URL}.patch"
+        git am prpatch.patch
+      fi
+
+    # Do a fake temp install, so that we can use civi api to get extensions
+    # with a version appropriate to the installed civi version.
+    - |
+      cd ~/drupal
+      curl -L https://download.civicrm.org/cv/cv.phar -o /usr/local/bin/cv
+      chmod +x /usr/local/bin/cv
+      ./vendor/drush/drush/drush -y -l http://civi.localhost site-install standard --db-url='mysql://root:@mysql/fakedb' --site-name=FakeCivi
+      chmod +w web/sites/default
+      cv core:install --url=http://civi.localhost
+
+    # Download Civi extensions.
+    - |
+      mkdir -p ~/drupal/web/sites/default/files/civicrm/ext
+      cd ~/drupal/web/sites/default/files/civicrm/ext
+      cv ev '\Civi::settings()->set("http_timeout", 60);'
+      # Apparently we have to install it, otherwise stripe gives a dependency error even with install=0. I think that's a bug, but let's just do it. This is a fake install anyway.
+      cv api3 Extension.download install=1 key=mjwshared
+      cv api3 Extension.download install=1 key=firewall
+      # [Temporary]: we need stripe master - it has an unreleased fix for a Brick deprecation
+      # cv api3 Extension.download install=1 key=com.drastikbydesign.stripe
+      git clone https://lab.civicrm.org/extensions/stripe.git com.drastikbydesign.stripe
+      # [Temporary]: try authorize master
+      # cv api3 Extension.download install=1 key=com.donordepot.authnetecheck
+      git clone https://lab.civicrm.org/extensions/authnet.git com.donordepot.authnetecheck
+      cv api3 Extension.download install=0 key=com.iatspayments.civicrm
+      # For uscounties, it hasn't had a release in a few years so no longer appears in the ext feed, so just download directly. If it ever does need an update, would need to update here.
+      # cv api3 Extension.download install=0 key=com.aghstrategies.uscounties
+      curl -L -o uscounties.zip https://github.com/agh1/com.aghstrategies.uscounties/archive/refs/heads/main.zip
+      unzip uscounties.zip
+
+    # Temp patch authnet sdk.
+    - |
+      cd ~/drupal/web/sites/default/files/civicrm/ext/com.donordepot.authnetecheck/vendor/authorizenet/authorizenet
+      sed -i -e 's/\$this->apiRequest->setClientId/\/\/\$this->apiRequest->setClientId/' lib/net/authorize/api/controller/base/ApiOperationBase.php
+      grep setClientId lib/net/authorize/api/controller/base/ApiOperationBase.php
+      cat lib/net/authorize/api/controller/base/ApiOperationBase.php
+
+    # Chrome + chromedriver: latest stable Chrome for Testing build
+    - |
+      CHROME_VERSION=$(curl -fsSL --retry 3 https://googlechromelabs.github.io/chrome-for-testing/LATEST_RELEASE_STABLE)
+      echo "Installing Chrome for Testing $CHROME_VERSION"
+      CFT="https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64"
+      curl -fsSL --retry 3 -o /tmp/chrome.zip "$CFT/chrome-linux64.zip"
+      curl -fsSL --retry 3 -o /tmp/chromedriver.zip "$CFT/chromedriver-linux64.zip"
+      unzip -q -o /tmp/chrome.zip -d /opt
+      unzip -q -o /tmp/chromedriver.zip -d /opt
+      # Install Chrome's runtime libraries from the dependency list shipped in the zip.
+      sed -E 's/ *\(.*//; s/ *\|.*//' /opt/chrome-linux64/deb.deps \
+        | xargs apt-get install -y -qq --no-install-recommends
+      ln -sf /opt/chrome-linux64/chrome /usr/local/bin/google-chrome
+      ln -sf /opt/chromedriver-linux64/chromedriver /usr/local/bin/chromedriver
+      google-chrome --version
+      chromedriver --version
+      chromedriver --port=9515 &
+
+    # Run php built-in server.
+    - php -S 127.0.0.1:8080 -t ~/drupal/web 2> /dev/null &
+  script:
+    - mkdir -p "$BROWSERTEST_OUTPUT_DIRECTORY" "$CI_PROJECT_DIR/junit"
+    - cd ~/drupal/web
+    - |
+      export DEV_EXTENSION_DIR="$HOME/drupal/web/sites/default/files/civicrm/ext"
+      PHPUNITARGS=--verbose
+      PHPUNIT10=$(../vendor/bin/phpunit --version | cut -d ' ' -f 2 | php -r 'echo (int) version_compare(stream_get_contents(STDIN), "10", ">=");')
+      if [ "$PHPUNIT10" = "1" ]; then
+        PHPUNITARGS="--display-skipped --display-errors --display-warnings --display-notices"
+      fi
+      sed -i -e 's/displayDetailsOnTestsThatTriggerDeprecations="true"/displayDetailsOnTestsThatTriggerDeprecations="false"/' core/phpunit.xml.dist
+
+      # Pick this shard's test classes. Each class is weighted by its number of
+      # test methods; heaviest first, each class goes to the shard with the
+      # least weight so far. Every job computes the same split, so together the
+      # shards run every class exactly once.
+      tests=$(find modules/contrib/webform_civicrm/tests -name '*Test.php' | sort | while read -r f; do
+          grep -q '^abstract class' "$f" && continue
+          echo "$(grep -c 'function test' "$f") $f"
+        done | sort -k1,1nr -k2,2 | awk -v shard="$SHARD" -v total="$SHARD_TOTAL" '
+          { best = 1
+            for (i = 2; i <= total; i++) if (load[i] < load[best]) best = i
+            load[best] += ($1 > 0 ? $1 : 1)
+            if (best == shard) print $2 }')
+      if [ -z "$tests" ]; then
+        echo "Shard $SHARD of $SHARD_TOTAL has no test classes: SHARD_TOTAL is larger than the number of test classes."
+        exit 1
+      fi
+      echo "Shard $SHARD of $SHARD_TOTAL runs:"
+      printf '  %s\n' $tests
+
+      # One phpunit run per class: Drupal 10's PHPUnit 9 accepts only one path,
+      # and a failing class shouldn't stop the rest of the shard.
+      failed=""
+      for test in $tests; do
+        ../vendor/bin/phpunit $PHPUNITARGS -c core --log-junit "$CI_PROJECT_DIR/junit/$(basename "$test" .php).xml" "$test" || failed="$failed $test"
+      done
+      if [ -n "$failed" ]; then
+        echo "Failed test classes:"
+        printf '  %s\n' $failed
+        exit 1
+      fi
+  after_script:
+    - mkdir -p "$CI_PROJECT_DIR/browser-output"
+    # For some reason Drupal prints here and not our specified BROWSERTEST_OUTPUT_DIRECTORY.
+    - cp -r ~/drupal/web/sites/simpletest/browser_output/. "$CI_PROJECT_DIR/browser-output/" 2>/dev/null || true
+  artifacts:
+    name: "screenshots-$CI_JOB_NAME_SLUG"
+    when: always
+    paths:
+      - browser-output/
+    reports:
+      junit: junit/*.xml
+    expire_in: 1 week
