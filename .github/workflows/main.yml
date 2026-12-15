@@ -23,14 +23,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - drupal: '10.6.*'
-            civicrm: '6.20.x'
-            php: '8.4'
           - drupal: '11.4.*'
             civicrm: '6.20.*'
             php: '8.4'
+          - drupal: '11.5.*'
+            civicrm: '6.21.*'
+            php: '8.4'
           - drupal: '11.x-dev'
-            civicrm: '6.21.x-dev'
+            civicrm: '6.22.x-dev'
             php: '8.4'
     name: Drupal ${{ matrix.drupal }} | CiviCRM ${{ matrix.civicrm }}
     services:
@@ -76,7 +76,7 @@ jobs:
           composer config minimum-stability dev
           composer config prefer-stable true
           composer config preferred-install auto
-          composer config --json audit.ignore '{"PKSA-r15m-kszr-8n8q":"manually patched","PKSA-dxd5-wy68-pq29":"manually patched","PKSA-96jv-mtjg-g2v8":"manually patched","PKSA-zb3c-6qhx-m249":"manually patched"}'
+          composer config --json audit.ignore '{"PKSA-r15m-kszr-8n8q":"manually patched","PKSA-dxd5-wy68-pq29":"manually patched","PKSA-96jv-mtjg-g2v8":"manually patched","PKSA-zb3c-6qhx-m249":"manually patched","PKSA-2q83-1815-s24b":"tcpdf temp allow"}'
           composer config allow-plugins.civicrm/composer-compile-plugin true
           composer config allow-plugins.civicrm/composer-downloads-plugin true
           composer config allow-plugins.civicrm/civicrm-asset-plugin true
