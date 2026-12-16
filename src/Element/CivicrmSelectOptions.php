@@ -124,7 +124,9 @@ class CivicrmSelectOptions extends FormElement {
 
       // build the $field_options array using the order of $current_options, using the labels specified in the webform.
       foreach ($current_options as $key => $option) {
-        $field_options[$key] = $all_options[$key];
+        // An option CiviCRM no longer offers (a deleted or hidden group, say)
+        // keeps its webform label, so it stays visible and can be disabled.
+        $field_options[$key] = $all_options[$key] ?? $option;
       }
 
       // Add to the $field_options array any options that are disabled in the webform.
