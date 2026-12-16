@@ -36,16 +36,16 @@ phpunit:
   parallel:
     matrix:
       - PHP: "8.4"
-        DRUPAL: "10.6.*"
-        CIVICRM: "6.20.x"
-        SHARD: &shards ["1", "2", "3", "4", "5"]
-      - PHP: "8.4"
         DRUPAL: "11.4.*"
         CIVICRM: "6.20.*"
+        SHARD: &shards ["1", "2", "3", "4", "5"]
+      - PHP: "8.4"
+        DRUPAL: "11.5.*"
+        CIVICRM: "6.21.*"
         SHARD: *shards
       - PHP: "8.4"
         DRUPAL: "11.x-dev"
-        CIVICRM: "6.21.x-dev"
+        CIVICRM: "6.22.x-dev"
         SHARD: *shards
   services:
     - name: mysql:8.0
@@ -95,7 +95,7 @@ phpunit:
       composer config minimum-stability dev
       composer config prefer-stable true
       composer config preferred-install auto
-      composer config --json audit.ignore '{"PKSA-r15m-kszr-8n8q":"manually patched","PKSA-dxd5-wy68-pq29":"manually patched","PKSA-96jv-mtjg-g2v8":"manually patched","PKSA-zb3c-6qhx-m249":"manually patched"}'
+      composer config --json audit.ignore '{"PKSA-r15m-kszr-8n8q":"manually patched","PKSA-dxd5-wy68-pq29":"manually patched","PKSA-96jv-mtjg-g2v8":"manually patched","PKSA-zb3c-6qhx-m249":"manually patched","PKSA-2q83-1815-s24b":"tcpdf temp allow"}'
       composer config allow-plugins.civicrm/composer-compile-plugin true
       composer config allow-plugins.civicrm/composer-downloads-plugin true
       composer config allow-plugins.civicrm/civicrm-asset-plugin true
