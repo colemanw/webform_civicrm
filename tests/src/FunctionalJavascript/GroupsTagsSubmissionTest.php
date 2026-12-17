@@ -3,6 +3,7 @@
 namespace Drupal\Tests\webform_civicrm\FunctionalJavascript;
 
 use Drupal\Core\Url;
+use Drupal\webform\Entity\Webform;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
@@ -62,6 +63,43 @@ final class GroupsTagsSubmissionTest extends WebformCivicrmTestBase {
     $this->assertSession()->pageTextContains('GroupA');
     $this->assertSession()->pageTextContains('GroupB');
     $this->assertSession()->pageTextNotContains('GroupC');
+  }
+
+  /**
+   * Test the element edit form when CiviCRM no longer has a static option.
+   */
+  public function testStaticOptionDeletedInCivicrm() {
+    $this->drupalLogin($this->rootUser);
+    $this->drupalGet(Url::fromRoute('entity.webform.civicrm', [
+      'webform' => $this->webform->id(),
+    ]));
+    $this->enableCivicrmOnWebform();
+    $this->getSession()->getPage()->selectFieldOption('contact_1_number_of_other', 'Yes');
+    $this->assertSession()->assertWaitOnAjaxRequest();
+    $this->getSession()->getPage()->selectFieldOption("civicrm_1_contact_1_other_crmgroup[]", 'create_civicrm_webform_element');
+    $this->saveCiviCRMSettings();
+
+    // Keep two groups as static options, then delete one of them in CiviCRM.
+    $webform = Webform::load($this->webform->id());
+    $element = $webform->getElementDecoded('civicrm_1_contact_1_other_crmgroup');
+    $element['#civicrm_live_options'] = 0;
+    $element['#options'] = [
+      $this->groups['GroupA'] => 'GroupA',
+      $this->groups['GroupB'] => 'GroupB',
+    ];
+    $webform->setElementProperties('civicrm_1_contact_1_other_crmgroup', $element)->save();
+    $this->utils->wf_civicrm_api('Group', 'delete', [
+      'id' => $this->groups['GroupB'],
+    ]);
+
+    $this->drupalGet(Url::fromRoute('entity.webform_ui.element.edit_form', [
+      'webform' => $this->webform->id(),
+      'key' => 'civicrm_1_contact_1_other_crmgroup',
+    ]));
+    $this->htmlOutput();
+    $this->assertPageNoErrorMessages();
+    $this->assertSession()->pageTextContains('GroupA');
+    $this->assertSession()->pageTextContains('GroupB');
   }
 
   public function testSubmitWebform() {
