@@ -117,6 +117,44 @@ final class LocationTypeTest extends WebformCivicrmTestBase {
   }
 
   /**
+   * Test that a refilled state/province list is announced to Chosen.
+   *
+   * Chosen keeps its own copy of the options and only rebuilds it on a
+   * chosen:updated event. The jQuery-free Chosen of the Chosen module 5.x
+   * (noli42/chosen) listens with addEventListener, so the listener here does
+   * the same.
+   */
+  public function testStateListRefillDispatchesChosenUpdated() {
+    $this->createWebformWithAddress('Home');
+    $this->drupalGet($this->webform->toUrl('canonical'));
+    $this->assertPageNoErrorMessages();
+
+    $countryID = $this->utils->wf_civicrm_api('Country', 'getvalue', [
+      'return' => "id",
+      'name' => "Canada",
+    ]);
+    $stateID = $this->utils->wf_civicrm_api('StateProvince', 'getvalue', [
+      'return' => "id",
+      'name' => "Ontario",
+    ]);
+    $this->getSession()->executeScript("
+      window.chosenUpdatedOptions = [];
+      document.querySelector('select[name$=\"address_state_province_id\"]').addEventListener('chosen:updated', function (event) {
+        window.chosenUpdatedOptions.push(Array.from(event.target.options).map(function (option) {
+          return option.value;
+        }));
+      });
+    ");
+
+    $this->getSession()->getPage()->selectFieldOption('Country', $countryID);
+    $this->assertNotNull($this->assertSession()->waitForElement('css', 'select[name$="address_state_province_id"] option[value="' . $stateID . '"]'));
+
+    $updates = $this->getSession()->evaluateScript('window.chosenUpdatedOptions');
+    $this->assertNotEmpty($updates);
+    $this->assertContains((string) $stateID, end($updates));
+  }
+
+  /**
    * Test webform submission with locked address fields.
    */
   public function testLockedAddressSubmission() {
